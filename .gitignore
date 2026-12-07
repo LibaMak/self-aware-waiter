@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env_local/
+
+# Runtime & user data
+assets/shots/
+ml/human_data/
+ml/checkpoints/backup_*/
+ml/results_human_learning.md
+ml/plots/human_learning.png
+ui/highscore.json
+ui/settings.json
