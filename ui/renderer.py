@@ -35,6 +35,7 @@ from env.grid import (
 )
 from env.restaurant_env import Customer, DAY_SECONDS, RestaurantEnv, Table
 from ui.settings import format_speed_label
+from utils.paths import resource_path
 
 # Window & layout geometry (1000 x 560)
 WIN_W = 1000
@@ -105,15 +106,22 @@ class RestaurantRenderer:
 
         self.screen = pygame.display.set_mode((WIN_W, WIN_H), 0)
         pygame.display.set_caption("Self-Aware Waiter")
+        try:
+            icon_p = resource_path("assets/icon.png")
+            if icon_p.exists():
+                pygame.display.set_icon(pygame.image.load(str(icon_p)))
+        except Exception:
+            pass
         self.clock = pygame.time.Clock()
 
-        self.font_title = pygame.font.SysFont("segoeui,arial,dejavusans", 21, bold=True)
-        self.font_big = pygame.font.SysFont("segoeui,arial,dejavusans", 38, bold=True)
-        self.font_med_bold = pygame.font.SysFont("segoeui,arial,dejavusans", 15, bold=True)
-        self.font_med = pygame.font.SysFont("segoeui,arial,dejavusans", 14)
-        self.font_small_bold = pygame.font.SysFont("segoeui,arial,dejavusans", 12, bold=True)
-        self.font_small = pygame.font.SysFont("segoeui,arial,dejavusans", 12)
-        self.font_tiny = pygame.font.SysFont("segoeui,arial,dejavusans", 11)
+        # Built-in pygame font (freesansbold) so no external/system fonts are required
+        self.font_title = pygame.font.Font(None, 26)
+        self.font_big = pygame.font.Font(None, 46)
+        self.font_med_bold = pygame.font.Font(None, 20)
+        self.font_med = pygame.font.Font(None, 19)
+        self.font_small_bold = pygame.font.Font(None, 16)
+        self.font_small = pygame.font.Font(None, 16)
+        self.font_tiny = pygame.font.Font(None, 14)
 
         self._visual_time: float = 0.0
 
@@ -269,6 +277,7 @@ class RestaurantRenderer:
         training_status: str = "",
         using_real_ml: bool = False,
         agent_clock_out: bool = False,
+        training_available: bool = True,
     ) -> None:
         self.screen.fill(BG_PANEL)
         header_rect = pygame.Rect(0, 0, WIN_W, 152)
@@ -278,9 +287,11 @@ class RestaurantRenderer:
         title = self.font_big.render("Self-Aware Waiter", True, TEXT_LIGHT)
         self.screen.blit(title, (WIN_W // 2 - title.get_width() // 2, 26))
 
-        model_name = "Trained ML Agent (ml.agent)" if using_real_ml else "Fallback Heuristic Agent"
+        model_name = "Trained ML Agent (NumPy)" if not training_available and using_real_ml else (
+            "Trained ML Agent (ml.agent)" if using_real_ml else "Fallback Heuristic Agent"
+        )
         sub = self.font_med.render(
-            f"{model_name}   •   Recorded human sessions: {session_count}",
+            f"{model_name}  |  Recorded human sessions: {session_count}",
             True,
             TEAL if using_real_ml else AMBER,
         )
@@ -301,11 +312,16 @@ class RestaurantRenderer:
             "toggle_clock_out": f"Agent may clock out: {'ON' if agent_clock_out else 'OFF'}",
             "quit": "Quit",
         }
+        train_tooltip = False
         for key, rect in self.menu_buttons.items():
             hovered = rect.collidepoint(mouse_pos)
-            disabled = training_active and key in ("play", "agent", "train", "toggle_clock_out")
+            disabled = (training_active and key in ("play", "agent", "train", "toggle_clock_out")) or (
+                key == "train" and not training_available
+            )
+            if key == "train" and not training_available and hovered:
+                train_tooltip = True
             if disabled:
-                bg, border, fg = (38, 46, 56), BORDER_CARD, TEXT_MUTED
+                bg, border, fg = (38, 46, 56), BORDER_CARD, (105, 115, 128)
             elif key == "play" and hovered:
                 bg, border, fg = TEAL, (150, 245, 224), TEXT_DARK
             elif key == "toggle_clock_out":
@@ -323,6 +339,22 @@ class RestaurantRenderer:
             self.screen.blit(
                 txt,
                 (rect.centerx - txt.get_width() // 2, rect.centery - txt.get_height() // 2),
+            )
+
+        if train_tooltip:
+            tip_str = "Training is available only in the developer version"
+            tip_surf = self.font_small_bold.render(tip_str, True, TEXT_DARK)
+            tr = self.menu_buttons["train"]
+            tip_rect = pygame.Rect(
+                tr.centerx - (tip_surf.get_width() + 20) // 2,
+                tr.y - 30,
+                tip_surf.get_width() + 20,
+                24,
+            )
+            pygame.draw.rect(self.screen, AMBER, tip_rect, border_radius=6)
+            self.screen.blit(
+                tip_surf,
+                (tip_rect.centerx - tip_surf.get_width() // 2, tip_rect.centery - tip_surf.get_height() // 2),
             )
 
         bar_w = 460
@@ -850,7 +882,7 @@ class RestaurantRenderer:
 
         # Day N + game clock
         sec_int = int(env.game_time)
-        day_str = f"Day {day_num} • {sec_int // 60}:{sec_int % 60:02d}"
+        day_str = f"Day {day_num} | {sec_int // 60}:{sec_int % 60:02d}"
         day_txt = self.font_med_bold.render(day_str, True, TEXT_LIGHT)
         self.screen.blit(day_txt, (94, 19))
 
@@ -942,9 +974,9 @@ class RestaurantRenderer:
 
         # Slim controls line
         if control_mode in ("play", "manual"):
-            ctrl = "WASD/Arrows: Walk  •  E: Interact  •  Click: Auto-walk  •  TAB: Agent takeover  •  [ ] \\: Speed  •  SPACE: Pause"
+            ctrl = "WASD/Arrows: Walk | E: Interact | Click: Auto-walk | TAB: Agent takeover | [ ] \\: Speed | SPACE: Pause"
         else:
-            ctrl = "Agent walking physically  •  TAB: Take control  •  [ ] \\: Speed (0.25x-4x)  •  Hold F: 8x FF  •  R/S/T: Stress"
+            ctrl = "Agent walking physically | TAB: Take control | [ ] \\: Speed (0.25x-4x) | Hold F: 8x FF | R/S/T: Stress"
         c_surf = self.font_tiny.render(ctrl, True, TEXT_MUTED)
         self.screen.blit(c_surf, (16, y0 + 56))
 
@@ -1002,7 +1034,7 @@ class RestaurantRenderer:
         self.screen.blit(big_txt, (inner_x, 114))
 
         unc_txt = self.font_tiny.render(
-            f"±{std_pct}% unc  •  Served: {env.total_served}  Angry: {env.total_angry}",
+            f"+/-{std_pct}% unc | Served: {env.total_served}  Angry: {env.total_angry}",
             True,
             TEXT_MUTED,
         )
@@ -1113,7 +1145,7 @@ class RestaurantRenderer:
         self.screen.blit(l1, (card.centerx - l1.get_width() // 2, card.y + 70))
 
         l2 = self.font_med.render(
-            f"Served: {served}   •   Angry leaves: {angry}",
+            f"Served: {served}  |  Angry leaves: {angry}",
             True,
             TEXT_MUTED,
         )
@@ -1209,7 +1241,7 @@ class RestaurantRenderer:
         pygame.draw.rect(self.screen, BORDER_CARD, r_box, 1, border_radius=8)
         icon_col = RED if is_failure else (GREEN if is_time_up else AMBER)
         pygame.draw.circle(self.screen, icon_col, (r_box.x + 22, r_box.centery), 12)
-        icon_char = "!" if is_failure else ("✓" if is_time_up else "■")
+        icon_char = "!" if is_failure else ("OK" if is_time_up else "X")
         ic = self.font_small_bold.render(icon_char, True, TEXT_DARK)
         self.screen.blit(ic, (r_box.x + 22 - ic.get_width() // 2, r_box.centery - ic.get_height() // 2))
 
@@ -1220,10 +1252,10 @@ class RestaurantRenderer:
             self.screen.blit(ins_txt, (r_box.x + 44, r_box.y + 25))
         else:
             stats_line = (
-                f"Days survived: {run_totals['days_survived']}   •   "
-                f"Served: {run_totals['served']}   •   "
-                f"Angry: {run_totals['angry_left']}   •   "
-                f"Rating: {run_totals['star_rating']:.1f}★"
+                f"Days survived: {run_totals['days_survived']}  |  "
+                f"Served: {run_totals['served']}  |  "
+                f"Angry: {run_totals['angry_left']}  |  "
+                f"Rating: {run_totals['star_rating']:.1f}/5"
             )
             self.screen.blit(self.font_tiny.render(stats_line, True, TEXT_MUTED), (r_box.x + 44, r_box.y + 25))
 
@@ -1260,10 +1292,10 @@ class RestaurantRenderer:
         pygame.draw.rect(self.screen, BORDER_CARD, right_rect, 1, border_radius=8)
 
         best_d = run_totals.get("best_day")
-        best_str = f"Best Day: Day {best_d['day']} ({best_d['net']:+d})" if best_d else "Best Day: —"
+        best_str = f"Best Day: Day {best_d['day']} ({best_d['net']:+d})" if best_d else "Best Day: --"
         hdr_r = (
-            f"Days: {run_totals['days_survived']}  •  "
-            f"Rating: {run_totals['star_rating']:.1f}★  •  {best_str}"
+            f"Days: {run_totals['days_survived']}  |  "
+            f"Rating: {run_totals['star_rating']:.1f}/5  |  {best_str}"
         )
         self.screen.blit(self.font_small_bold.render(hdr_r, True, TEAL), (right_rect.x + 14, right_rect.y + 10))
 

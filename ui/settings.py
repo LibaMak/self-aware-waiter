@@ -9,6 +9,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from env.restaurant_env import SIM_DT
+from utils.paths import user_data_dir
 
 FPS: int = 30
 TICK_SECONDS: float = SIM_DT           # 0.05s fixed simulation tick
@@ -22,7 +23,7 @@ MAX_PLAY_SPEED: float = 2.0
 MAX_AGENT_SPEED: float = 4.0
 FAST_FORWARD_MULTIPLIER: float = 8.0   # Agent mode only (while F is held)
 
-SETTINGS_JSON_PATH: Path = Path(__file__).resolve().parent / "settings.json"
+SETTINGS_JSON_PATH: Path = user_data_dir() / "settings.json"
 
 
 def format_speed_label(speed: float) -> str:

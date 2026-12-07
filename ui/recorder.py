@@ -10,10 +10,12 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-HUMAN_DATA_DIR = Path("ml") / "human_data"
+from utils.paths import user_data_dir
+
+HUMAN_DATA_DIR = user_data_dir() / "human_data"
 STATS_CSV_PATH = HUMAN_DATA_DIR / "stats.csv"
 RUNS_CSV_PATH = HUMAN_DATA_DIR / "runs.csv"
-HIGHSCORE_PATH = Path("ui") / "highscore.json"
+HIGHSCORE_PATH = user_data_dir() / "highscore.json"
 
 STATS_HEADER = [
     "timestamp",

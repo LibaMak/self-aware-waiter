@@ -46,8 +46,10 @@ from ml.config import (
 from ml.dqn import QNetwork, ReplayBuffer, load_dqn, select_dqn_action
 from ml.evaluate import _run_eval_episodes
 from ml.selfmodel import SelfModelEnsemble, SelfModelMLP, encode_state_action
+from utils.paths import user_data_dir
 
-HUMAN_DATA_DIR: Path = ML_DIR / "human_data"
+HUMAN_DATA_DIR: Path = user_data_dir() / "human_data"
+LEGACY_HUMAN_DATA_DIR: Path = ML_DIR / "human_data"
 HUMAN_RESULTS_MD: Path = ML_DIR / "results_human_learning.md"
 HUMAN_PLOT_PATH: Path = PLOTS_DIR / "human_learning.png"
 
@@ -110,9 +112,11 @@ def compute_random_median_reward(n_episodes: int = 20, seed: int = 4000) -> floa
 def discover_human_sessions(paths: Optional[Sequence[Path | str]] = None) -> List[Path]:
     if paths is not None:
         return [Path(p) for p in paths if Path(p).exists()]
-    if not HUMAN_DATA_DIR.exists():
-        return []
-    return sorted(HUMAN_DATA_DIR.glob("session_*.npz"))
+    found: List[Path] = []
+    for folder in (HUMAN_DATA_DIR, LEGACY_HUMAN_DATA_DIR):
+        if folder.exists():
+            found.extend(sorted(folder.glob("session_*.npz")))
+    return found
 
 
 def load_human_sessions(

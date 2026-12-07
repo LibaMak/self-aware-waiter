@@ -11,14 +11,20 @@ Usage examples:
 from __future__ import annotations
 
 import argparse
+import ctypes
 from datetime import datetime
+import importlib.util
 import os
 from pathlib import Path
+import sys
 import threading
 import time
+import traceback
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
+
+from utils.paths import is_frozen, user_data_dir
 
 from env.constants import (
     END_MESSAGES,
@@ -54,12 +60,37 @@ from ui.settings import (
 )
 
 
-def load_self_aware_agent() -> Tuple[Any, bool]:
-    """Load ml.agent.SelfAwareAgent if available, else fallback to FakeSelfAwareAgent."""
-    try:
-        from ml.agent import SelfAwareAgent  # type: ignore[import-not-found]
+def training_available() -> bool:
+    """Training is only available in non-frozen developer builds with PyTorch."""
+    if is_frozen():
+        return False
+    return importlib.util.find_spec("torch") is not None
 
-        agent = SelfAwareAgent()
+
+def _enable_windows_dpi_awareness() -> None:
+    if os.name == "nt":
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def load_self_aware_agent() -> Tuple[Any, bool]:
+    """Load PyTorch agent in dev mode, or pure NumPy agent in frozen exe (never imports torch in exe)."""
+    if training_available():
+        try:
+            from ml.agent import SelfAwareAgent  # type: ignore[import-not-found]
+
+            agent = SelfAwareAgent()
+            agent.load(None)
+            return agent, True
+        except Exception:
+            pass
+
+    try:
+        from ml.np_agent import SelfAwareAgent as NpSelfAwareAgent
+
+        agent = NpSelfAwareAgent()
         agent.load(None)
         return agent, True
     except Exception:
@@ -105,6 +136,16 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=FPS,
         help=f"Target visual frame rate (default: {FPS}).",
+    )
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="Run a short headless agent self-test, verify no torch/matplotlib, print OK.",
+    )
+    parser.add_argument(
+        "--selftest-gui",
+        action="store_true",
+        help="Run a ~20s automated GUI self-test (Play, Watch Agent, Result screen, saves).",
     )
     return parser.parse_args()
 
@@ -766,6 +807,7 @@ def run_menu_loop(
     training_progress = 0.0
     training_status = ""
     agent_clock_out = load_agent_clock_out()
+    train_avail = training_available()
     lock = threading.Lock()
 
     def count_sessions() -> int:
@@ -849,7 +891,7 @@ def run_menu_loop(
                 elif clicked == "toggle_clock_out" and not is_training:
                     agent_clock_out = not agent_clock_out
                     save_agent_clock_out(agent_clock_out)
-                elif clicked == "train" and not is_training:
+                elif clicked == "train" and not is_training and train_avail:
                     start_training_thread()
                 elif clicked in ("play", "agent") and not is_training:
                     outcome = _run_endless_gameplay(
@@ -879,6 +921,7 @@ def run_menu_loop(
             training_status=t_status,
             using_real_ml=using_real_ml,
             agent_clock_out=agent_clock_out,
+            training_available=train_avail,
         )
         renderer.clock.tick(args.fps)
 
@@ -909,14 +952,279 @@ def run_visual(args: argparse.Namespace, agent: Any, using_real_ml: bool) -> Non
         renderer.close()
 
 
+def run_selftest(agent: Any, using_real_ml: bool) -> int:
+    """Headless self-test: run one short day, write to user_data_dir, check no torch."""
+    run = RestaurantRun(seed=42)
+    state = run.reset(seed=42)
+    agent.reset()
+    done = False
+    while not done:
+        act = int(agent.act(state))
+        state, _, done, info = run.step(act)
+
+    day_entry = run.record_current_day()
+    run.quit_run(day_entry["end_reason"])
+    totals = run.run_totals
+    save_day_stats_csv(
+        run_id="selftest",
+        day=1,
+        player="agent",
+        end_reason=day_entry["end_reason"],
+        ledger=day_entry["ledger"],
+        served=day_entry["served"],
+        angry_left=day_entry["angry_left"],
+        game_time=day_entry["game_time"],
+    )
+    save_run_stats_csv(
+        run_id="selftest",
+        player="agent",
+        end_reason=day_entry["end_reason"],
+        days_survived=totals["days_survived"],
+        run_net=totals["net"],
+        earned=totals["earned"],
+        lost=totals["lost"],
+    )
+    update_highscore(totals["days_survived"], totals["net"])
+
+    torch_loaded = "torch" in sys.modules
+    mpl_loaded = "matplotlib" in sys.modules
+    log_path = user_data_dir() / "selftest.log"
+    log_path.write_text(
+        f"OK\n"
+        f"frozen={is_frozen()}\n"
+        f"using_real_ml={using_real_ml}\n"
+        f"torch_loaded={torch_loaded}\n"
+        f"matplotlib_loaded={mpl_loaded}\n"
+        f"end_reason={day_entry['end_reason']}\n"
+        f"net={totals['net']}\n",
+        encoding="utf-8",
+    )
+    if is_frozen() and (torch_loaded or mpl_loaded):
+        raise RuntimeError(f"Unexpected heavy import in frozen exe: torch={torch_loaded}, mpl={mpl_loaded}")
+    print("OK")
+    return 0
+
+
+def run_selftest_gui(agent: Any, using_real_ml: bool) -> int:
+    """Automated ~20s real-window GUI smoke test for standalone exe verification."""
+    import pygame
+    from ui.renderer import RestaurantRenderer
+
+    _enable_windows_dpi_awareness()
+    renderer = RestaurantRenderer(headless=False)
+    try:
+        # 1. Briefly render Start Menu (verify greyed-out train button doesn't crash)
+        renderer.render_menu(
+            session_count=0,
+            using_real_ml=using_real_ml,
+            training_available=training_available(),
+        )
+        pygame.event.pump()
+
+        # 2. Launch Play mode -> walk & interact -> TAB to Watch Agent at 4x -> finish Day 1 -> Result screen
+        run = RestaurantRun(seed=42)
+        state = run.reset(seed=42)
+        env = run.env
+        agent.reset()
+        recorder = SessionRecorder()
+        pacer = SimulationPacer(mode="play")
+
+        active_mode = "play"
+        current_macro_iter: Optional[Iterator] = None
+        current_macro_action: Optional[int] = None
+        frames_rendered = 0
+        t0 = time.monotonic()
+
+        # Play for ~5 real seconds (WASD + E), then TAB to Agent at 4x + F until Day 1 ends or 22s elapsed
+        while not env._is_done() and (time.monotonic() - t0) < 24.0:
+            dt = renderer.clock.tick(FPS) / 1000.0
+            for ev in pygame.event.get():
+                if ev.type == pygame.QUIT:
+                    break
+
+            elapsed_real = time.monotonic() - t0
+            if active_mode == "play" and elapsed_real >= 5.0:
+                active_mode = "agent"
+                pacer.set_mode("agent")
+                pacer.set_speed_multiplier(4.0)
+
+            fast_fwd = active_mode == "agent"
+            n_ticks = pacer.advance(dt, fast_forward=fast_fwd)
+
+            for tick_i in range(n_ticks):
+                if env._is_done():
+                    break
+                if active_mode == "play":
+                    dx = 1.0 if (elapsed_real % 2.0) < 1.0 else -1.0
+                    state, r, d, info, completed = env.tick_human(
+                        move_dx=dx,
+                        move_dy=0.0,
+                        interact_pressed=(tick_i == 0 and int(elapsed_real * 2) % 2 == 0),
+                    )
+                    if completed is not None:
+                        recorder.record_step(
+                            completed["state"],
+                            completed["action"],
+                            completed["reward"],
+                            state,
+                            d,
+                            info,
+                            source="human",
+                        )
+                else:
+                    if current_macro_iter is None:
+                        current_macro_action = int(agent.act(state))
+                        current_macro_iter = run.step_iter(current_macro_action)
+                    try:
+                        state, r, d, info = next(current_macro_iter)
+                    except StopIteration:
+                        current_macro_iter = None
+
+            eval_a = int(agent.act(state)) if current_macro_action is None else current_macro_action
+            cm, cs = agent.confidence(state, eval_a)
+            renderer.render(
+                env=env,
+                state=state,
+                day_num=run.day,
+                confidence_mean=cm,
+                confidence_std=cs,
+                mode_label=str(agent.mode(state)),
+                explanation=str(agent.explain(state)),
+                control_mode=active_mode,
+                speed_multiplier=pacer.speed_multiplier,
+                fast_forward=fast_fwd,
+                dt=dt,
+                display_coins=run.run_net,
+                display_rating=run.run_star_rating,
+            )
+            frames_rendered += 1
+
+        # Guarantee minimum 20s duration if Day 1 finished faster
+        day_entry = run.record_current_day()
+        final_reason = day_entry["end_reason"]
+        run.quit_run(final_reason)
+        totals = run.run_totals
+        save_day_stats_csv(
+            run_id="selftest_gui",
+            day=1,
+            player="mixed",
+            end_reason=final_reason,
+            ledger=day_entry["ledger"],
+            served=day_entry["served"],
+            angry_left=day_entry["angry_left"],
+            game_time=day_entry["game_time"],
+        )
+        save_run_stats_csv(
+            run_id="selftest_gui",
+            player="mixed",
+            end_reason=final_reason,
+            days_survived=totals["days_survived"],
+            run_net=totals["net"],
+            earned=totals["earned"],
+            lost=totals["lost"],
+        )
+        recorder.save_session(day_num=1, mode="play", force=True, write_stats=False)
+        is_rec, _ = update_highscore(totals["days_survived"], totals["net"])
+
+        # 3. Render Result Screen until >= 20s total real runtime has passed
+        agg_ledger = run.get_aggregated_ledger()
+        final_conf, _ = agent.confidence(state, int(agent.act(state)))
+        final_mode = str(agent.mode(state))
+        while (time.monotonic() - t0) < 20.5:
+            pygame.event.pump()
+            renderer.render(
+                env=env,
+                state=state,
+                day_num=run.day,
+                confidence_mean=final_conf,
+                confidence_std=0.0,
+                mode_label=final_mode,
+                explanation=str(agent.explain(state)),
+                control_mode=active_mode,
+                paused=True,
+                display_coins=totals["net"],
+                display_rating=totals["star_rating"],
+                flip=False,
+            )
+            renderer.render_run_over_overlay(
+                end_reason=final_reason,
+                end_message=END_MESSAGES.get(final_reason, "Done"),
+                player_label="You + Agent",
+                run_totals=totals,
+                ledger=agg_ledger,
+                day_history=run.day_history,
+                is_new_record=is_rec,
+                agent_final_mode=final_mode,
+                agent_final_conf=final_conf,
+                agent_insight="GUI self-test completed.",
+            )
+            frames_rendered += 1
+            renderer.clock.tick(FPS)
+
+        torch_loaded = "torch" in sys.modules
+        log_path = user_data_dir() / "selftest_gui.log"
+        log_path.write_text(
+            f"GUI_OK\n"
+            f"frames={frames_rendered}\n"
+            f"elapsed_sec={time.monotonic() - t0:.2f}\n"
+            f"end_reason={final_reason}\n"
+            f"torch_loaded={torch_loaded}\n",
+            encoding="utf-8",
+        )
+        print("GUI_OK")
+        return 0
+    finally:
+        renderer.close()
+
+
+def _show_crash_popup(crash_path: Path) -> None:
+    if os.name == "nt":
+        try:
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                f"The game crashed, see crash.log:\n{crash_path}",
+                "Self-Aware Waiter - Error",
+                0x10,
+            )
+        except Exception:
+            pass
+
+
 def main() -> None:
     args = parse_args()
-    agent, using_real_ml = load_self_aware_agent()
-    if args.headless and not args.record:
-        os.environ["SDL_VIDEODRIVER"] = "dummy"
-        run_headless_only(args, agent, using_real_ml)
-    else:
-        run_visual(args, agent, using_real_ml)
+    try:
+        if args.selftest:
+            os.environ["SDL_VIDEODRIVER"] = "dummy"
+            agent, using_real_ml = load_self_aware_agent()
+            sys.exit(run_selftest(agent, using_real_ml))
+
+        if args.selftest_gui:
+            agent, using_real_ml = load_self_aware_agent()
+            sys.exit(run_selftest_gui(agent, using_real_ml))
+
+        _enable_windows_dpi_awareness()
+        agent, using_real_ml = load_self_aware_agent()
+        if args.headless and not args.record:
+            os.environ["SDL_VIDEODRIVER"] = "dummy"
+            run_headless_only(args, agent, using_real_ml)
+        else:
+            run_visual(args, agent, using_real_ml)
+    except SystemExit:
+        raise
+    except Exception:
+        crash_path = user_data_dir() / "crash.log"
+        tb = traceback.format_exc()
+        try:
+            crash_path.write_text(
+                f"[{datetime.now().isoformat()}]\n{tb}\n",
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        print(tb, file=sys.stderr)
+        if not args.headless and not args.selftest:
+            _show_crash_popup(crash_path)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

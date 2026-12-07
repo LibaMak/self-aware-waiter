@@ -7,6 +7,12 @@ __pycache__/
 venv/
 env_local/
 
+# Build & release artifacts
+build/
+dist/
+release/
+*.spec
+
 # Runtime & user data
 assets/shots/
 ml/human_data/
